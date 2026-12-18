@@ -1798,6 +1798,8 @@ classdef specparent
            % Synthax
            %   res = metaindex(SP, Vars)
            %   res = metaindex(SP, Vars, newVars)
+           %   dat = dat.metaindex(Vars)
+           %   dat = dat.metaindex(Vars, newVars)
            %
            % Description
            %   res = metaindex(SP, Vars) creates a categorical index from
@@ -1806,6 +1808,9 @@ classdef specparent
            %
            %   Idx = catindex(SP,Vars)
            %   res = setmetadata(SP,Idx)
+           %
+           %   res = metaindex(SP, Vars, NewVars) allows assignment of new
+           %   values replacing the original search keywords.
            %
            % See also: CATINDEX, SETMETADATA           
            

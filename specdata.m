@@ -884,24 +884,26 @@ classdef specdata < specparent
             % Synthax
             %    data = specdata.load(files,[options])
             %
-            %    files: a cell array of filenames, 
+            %    files: a cell array of filenames,
             %       e.g. {'file1.txt';'file2.txt';'file3.txt'}
             %       or a string containing wildcards, e.g. '*.txt'
             %
             %    Optional parameters:
             %    - FileType - data file format. Can be either:
-            %           'XY' - tab- or space-delimited numeric data      
-            %           'ASCII' - generic text file, read numeric data only                      
+            %           'XY' - tab- or space-delimited numeric data
+            %           'ASCII' - generic text file, read numeric data only
             %           'JWS' - Jasco text file
             %           'Chirascan' - ChiraScan (ProData) CSV or TXT file
             %           'SpectraSuite' - Ocean Optics SpectraSuite
             %           'MultiCol' - multiple Y columns and header
             %           (each column will be treated as a spectrum)
             %           'spreadsheet' - CSV or Excel spreadsheet
+            %           'VSPD' - Shimadzu LabSolutions UV-Vis binary file
             %
-            %    If FileType is not specified, MATLAB version 2016b will
-            %    load data from a text file, CSV file or a spreadsheet, 
-            %    using the readtable function. 
+            %    If FileType is not specified, files with the extension
+            %    .vspd are loaded as VSPD. For other files, MATLAB 2016b
+            %    and later load data from a text file, CSV file or
+            %    spreadsheet, using the readtable function.
             %    In earlier MATLAB versions only numeric data will be
             %    loaded. Lines containing other characters will be ignored.
             %
@@ -938,14 +940,15 @@ classdef specdata < specparent
                 end
             else
                 Options = [];
-            end                
+            end
             S = specdata.empty(length(Files),0);
             multicol = 0;
             n = 0;
             for j = 1:length(Files)
+                VSPDInfo = []; % file information returned by loadVSPD
                 if isfield(Options,'Delimiter')
                     delim = Options.Delimiter;
-                else                    
+                else
                     delim = -1;
                 end
                 if isfield(Options,'Variable')
@@ -956,11 +959,11 @@ classdef specdata < specparent
                     loadvariable = '';
                 end
                 if isfield(Options,'FileType')
-                    switch Options.FileType 
-                        case 'XY' 
+                    switch Options.FileType
+                        case 'XY'
                             d = specdata.loadXY(Files{j});
                         case 'JWS'
-                            [d, DateTime, YType, Comment] = specdata.loadJWS(Files{j}); 
+                            [d, DateTime, YType, Comment] = specdata.loadJWS(Files{j});
                             XType = 'Wavelength'; xunit = 'nm';
                         case {'ASCII','ascii'}
                             if isfield(Options,'Decimal')
@@ -972,27 +975,34 @@ classdef specdata < specparent
                         case {'Chirascan','chirascan'}
                             [d, DateTime,XType, YType, Comment] = specdata.loadChirascan(Files{j},loadvariable);
                         case 'SpectraSuite'
-                            [d, DateTime] = specdata.loadSpectraSuite(Files{j});                              
+                            [d, DateTime] = specdata.loadSpectraSuite(Files{j});
                         case {'MultiCol','Multicol','MultiColumn','Multicolumn'}
                             multicol = 1;
                             [d, Comment] = specdata.loadMultiCol(Files{j},delim);
                         case {'SpreadSheet','spreadsheet','text'}
                             [d, XType, YType] = specdata.loadSpreadsheet(Files{j},varargin);
-                        otherwise                            
+                        case {'VSPD','vspd'}
+                            [d, VSPDInfo] = specdata.loadVSPD(Files{j});
+                        otherwise
                             error('%s is not a recognized file type.',Options.FileType);
                     end
                 else
-                    % Get MATLAB Version
-                    MATLAB_Version = ver('MATLAB');
-                    MATLAB_Version = str2double(MATLAB_Version.Version);
-                    if MATLAB_Version >= 9.1   
-                        [d, XType, YType] = specdata.loadSpreadsheet(Files{j},varargin);
+                    [~,~,FileExt] = fileparts(Files{j});
+                    if strcmpi(FileExt,'.vspd')
+                        [d, VSPDInfo] = specdata.loadVSPD(Files{j});
                     else
-                        d = specdata.loadascii(Files{j},delim);
+                        % Get MATLAB Version
+                        MATLAB_Version = ver('MATLAB');
+                        MATLAB_Version = str2double(MATLAB_Version.Version);
+                        if MATLAB_Version >= 9.1
+                            [d, XType, YType] = specdata.loadSpreadsheet(Files{j},varargin);
+                        else
+                            d = specdata.loadascii(Files{j},delim);
+                        end
                     end
                 end
                 d = sortrows(d,1);
-                
+
                 for k = 1:(size(d,2))-1
                     S(j,k) = specdata(d(:,1),d(:,k+1));
                     if exist('Comment','var')
@@ -1000,7 +1010,7 @@ classdef specdata < specparent
                     end
                     S(j,k).History = sprintf("load %s",Files{j});
                     if exist('YType','var')
-                        if iscell(YType)                            
+                        if iscell(YType)
                             YUnit = regexp(YType{k},'\w*','match');
                             if ~isempty(YUnit)
                                 S(j,k).YType = string(YUnit{1});
@@ -1025,7 +1035,7 @@ classdef specdata < specparent
                         else
                             S(j,k).XUnit = string(xunit);
                         end
-                    end                    
+                    end
                     ft = dir(Files{j});
                     if (~exist('datetime','var'))
                         DateTime = ft.datenum;
@@ -1040,10 +1050,23 @@ classdef specdata < specparent
                     [DirName, FileName] = fileparts(Files{j});
                     % get relative path
                     s = strfind(DirName, filesep);
-                    if ~isempty(s), DirName = DirName(s(end)+1:end); end                    
+                    if ~isempty(s), DirName = DirName(s(end)+1:end); end
                     S(j,k).ExpID = string(DirName);
                     S(j,k).ID = string(regexprep(FileName, "\.(\w{3})$",""));
-                    
+
+                    if ~isempty(VSPDInfo)
+                        % Properties read from a VSPD file. Set here, per
+                        % file, so they cannot carry over to the next file.
+                        S(j,k).XType = VSPDInfo.XType;
+                        S(j,k).XUnit = VSPDInfo.XUnit;
+                        S(j,k).YType = VSPDInfo.YType;
+                        S(j,k).YUnit = VSPDInfo.YUnit;
+                        S(j,k).Comment = VSPDInfo.Comment;
+                        if ~isnat(VSPDInfo.DateTime)
+                            S(j,k).DateTime = VSPDInfo.DateTime;
+                        end
+                    end
+
                     props = {'XType','XUnit','YType','YUnit','ExpID','Comment','Date'};
                     if (exist('Options','var'))
                         for p = 1:length(props)
@@ -1060,7 +1083,7 @@ classdef specdata < specparent
                 end %for k
                 fprintf('File %d: %s\n',j,Files{j});
             end %for j
-        end       
+        end
         
     end %Static
     
@@ -1415,5 +1438,218 @@ classdef specdata < specparent
                 ytype = t.Properties.VariableNames{2};
             end
         end %loadSpreadsheet
+
+        function [d, info] = loadVSPD(filename)
+            % LOADVSPD Load a Shimadzu LabSolutions UV-Vis spectrum (*.vspd)
+            %
+            % Synthax
+            %    [d, info] = specdata.loadVSPD(filename)
+            %
+            % Description
+            %    d is an n-by-(m+1) matrix [X Y1 ... Ym] in scan order.
+            %    m is the number of spectra in the file, usually 1.
+            %    info is a struct with the fields XType, XUnit, YType, YUnit,
+            %    Comment and DateTime (acquisition time).
+            %
+            %    A .vspd file is an OLE2 compound file. X and Y are float64
+            %    streams in DataStorage*/DataSetGroup/DataSet*/
+            %    DataSpectrumStorage/Data/. The Y values were measured as
+            %    float32, so they have about 7 significant digits. Text
+            %    exports from LabSolutions are rounded to 3 decimals.
+            %    The format was reverse-engineered from LabSolutions UV-Vis
+            %    1.14 files (UV-2700i). The measurement mode is not decoded
+            %    yet, so YType is always 'Absorbance'.
+
+            fid = fopen(filename,'r','l');
+            if fid == -1
+                error('File %s could not be opened.', filename);
+            end
+            raw = fread(fid,Inf,'*uint8');
+            fclose(fid);
+            if numel(raw) < 512 || ~isequal(raw(1:8)', uint8([208 207 17 224 161 177 26 225]))
+                error('%s is not a VSPD (OLE compound) file.', filename);
+            end
+
+            % ---- OLE compound file: header, FAT, directory -------------
+            miniStream = uint8([]); p = 0; %#ok<NASGU> (shared with nested functions)
+            u16 = @(b,o) double(typecast(b(o+1:o+2),'uint16'));
+            u32 = @(b,o) double(typecast(b(o+1:o+4),'uint32'));
+            secSize = 2^u16(raw,30);
+            miniSize = 2^u16(raw,32);
+            nFAT = u32(raw,44);
+            dirStart = u32(raw,48);
+            miniCutoff = u32(raw,56);
+            miniFATStart = u32(raw,60);
+            difatNext = u32(raw,68);
+            difat = double(typecast(raw(77:512),'uint32'));
+            while numel(difat) < nFAT && difatNext < 4294967292
+                blk = double(typecast(sector(difatNext),'uint32'));
+                difat = [difat; blk(1:end-1)]; %#ok<AGROW>
+                difatNext = blk(end);
+            end
+            difat = difat(1:nFAT);
+            fat = zeros(0,1);
+            for q = 1:nFAT
+                fat = [fat; double(typecast(sector(difat(q)),'uint32'))]; %#ok<AGROW>
+            end
+
+            dirBytes = readChain(dirStart, fat, secSize, -1);
+            nEnt = floor(numel(dirBytes)/128);
+            ent = struct('name',cell(nEnt,1),'type',0,'left',0,'right',0, ...
+                         'child',0,'start',0,'size',0,'path',"");
+            for q = 1:nEnt
+                e = dirBytes((q-1)*128+(1:128));
+                nl = u16(e,64);
+                ent(q).name = string(char(typecast(e(1:max(nl-2,0)),'uint16')'));
+                ent(q).type = double(e(67));
+                ent(q).left = u32(e,68);
+                ent(q).right = u32(e,72);
+                ent(q).child = u32(e,76);
+                ent(q).start = u32(e,116);
+                ent(q).size = u32(e,120);
+            end
+            % full paths ("DataStorage1/DataSetGroup/...")
+            walk(ent(1).child, "");
+            miniStream = readChain(ent(1).start, fat, secSize, ent(1).size);
+            miniFAT = double(typecast(readChain(miniFATStart, fat, secSize, -1),'uint32'));
+            paths = [ent.path];
+
+            % ---- spectra ------------------------------------------------
+            isX = ~cellfun(@isempty, regexp(cellstr(paths), '/DataSpectrumStorage/Data/X Data\.\d+$', 'once'));
+            xPaths = sort(paths(isX));
+            if isempty(xPaths)
+                error('No spectrum found in %s.', filename);
+            end
+            d = [];
+            for q = 1:numel(xPaths)
+                x = typecast(stream(xPaths(q)),'double');
+                y = typecast(stream(replace(xPaths(q),"/X Data.","/Y Data.")),'double');
+                if numel(x) ~= numel(y)
+                    error('%s: X and Y data have different lengths.', filename);
+                end
+                if isempty(d)
+                    d = [x y];
+                elseif isequal(x, d(:,1))
+                    d(:,end+1) = y; %#ok<AGROW>
+                else
+                    warning('%s: spectrum %s has a different X axis and was skipped.', ...
+                        filename, xPaths(q));
+                end
+            end
+
+            % ---- metadata -----------------------------------------------
+            info.XType = "Wavelength";
+            info.XUnit = "nm";
+            info.YType = "Absorbance";
+            info.YUnit = "";
+            info.Comment = "";
+            info.DateTime = NaT;
+
+            % DataSetHeaderInfo starts with the data-set name (CString),
+            % an i32 and the acquisition time (OLE date, local time).
+            dsPath = extractBefore(xPaths(1), "/DataSpectrumStorage/");
+            hdr = stream(dsPath + "/DataSetHeaderInfo");
+            if ~isempty(hdr)
+                try
+                    p = 0;
+                    cstr();
+                    p = p + 4;
+                    info.DateTime = oledate(typecast(hdr(p+1:p+8),'double'));
+                catch
+                    warning('%s: could not read the acquisition time.', filename);
+                end
+            end
+
+            si = stream("" + char(5) + "SummaryInformation");
+            if numel(si) > 48
+                try
+                    so = u32(si,44);                  % section offset
+                    np = u32(si,so+4);                % number of properties
+                    for q = 0:np-1
+                        pid = u32(si,so+8+8*q);
+                        po = so + u32(si,so+12+8*q);
+                        if pid == 6 && u32(si,po) == 30   % PIDSI_COMMENTS, VT_LPSTR
+                            len = u32(si,po+4);
+                            b = si(po+9:po+8+len);
+                            b = b(1:find([b; 0]==0,1)-1);
+                            info.Comment = string(native2unicode(b','windows-1252'));
+                        end
+                    end
+                catch
+                    warning('%s: could not read the file comment.', filename);
+                end
+            end
+
+
+            % ---- nested helpers -----------------------------------------
+            function b = sector(sid)
+                b = raw((sid+1)*secSize + (1:secSize));
+            end
+
+            function b = readChain(start, table, ssz, len)
+                % Follow a FAT or mini-FAT chain and return its bytes.
+                ids = zeros(0,1);
+                sid = start;
+                while sid < 4294967292 && numel(ids) <= numel(table)
+                    ids(end+1,1) = sid; %#ok<AGROW>
+                    sid = table(sid+1);
+                end
+                if ssz == secSize
+                    idx = (ids'+1)*ssz + (1:ssz)';
+                    b = raw(idx(:));
+                else
+                    idx = ids'*ssz + (1:ssz)';
+                    b = miniStream(idx(:));
+                end
+                if len >= 0, b = b(1:len); end
+            end
+
+            function walk(id, prefix)
+                % In-order walk of the red-black tree of directory entries.
+                % (No local variables: nested functions share names with
+                % the parent workspace, which would break the recursion.)
+                if id >= 4294967292, return, end
+                walk(ent(id+1).left, prefix);
+                ent(id+1).path = prefix + ent(id+1).name;
+                if ent(id+1).type == 1  % storage
+                    walk(ent(id+1).child, ent(id+1).path + "/");
+                end
+                walk(ent(id+1).right, prefix);
+            end
+
+            function b = stream(path)
+                ix = find(paths == path, 1);
+                if isempty(ix) || ent(ix).type ~= 2
+                    b = uint8([]);
+                elseif ent(ix).size < miniCutoff
+                    b = readChain(ent(ix).start, miniFAT, miniSize, ent(ix).size);
+                else
+                    b = readChain(ent(ix).start, fat, secSize, ent(ix).size);
+                end
+            end
+
+            function s = cstr()
+                % MFC CString: u8 length, or 0xFF + u16, or 0xFF FFFF + u32
+                n = double(hdr(p+1)); p = p + 1;
+                if n == 255
+                    n = u16(hdr,p); p = p + 2;
+                    if n == 65535
+                        n = u32(hdr,p); p = p + 4;
+                    end
+                end
+                s = string(native2unicode(hdr(p+1:p+n)','windows-1252'));
+                p = p + n;
+            end
+
+            function t = oledate(v)
+                if v > 1 && v < 2958466
+                    t = datetime(1899,12,30) + days(v);
+                    t.Format = 'yyyy-MM-dd HH:mm:ss';
+                else
+                    t = NaT;
+                end
+            end
+        end %loadVSPD
+
     end %private
 end
